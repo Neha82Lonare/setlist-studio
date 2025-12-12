@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using SetlistStudio.Core.Entities;
 using SetlistStudio.Core.Interfaces;
+using SetlistStudio.Core.Models;
 using SetlistStudio.Core.Security;
 using SetlistStudio.Web.Security;
 using System.ComponentModel.DataAnnotations;
@@ -101,6 +102,45 @@ public class SongsController : ControllerBase
             var sanitizedUserId = SecureUserContext.GetSanitizedUserId(User);
             _logger.LogError(ex, "Unexpected error searching songs for user {UserId}", sanitizedUserId);
             return StatusCode(500, new { error = "An error occurred while searching songs" });
+        }
+    }
+
+    /// <summary>
+    /// Gets songs with advanced filtering, sorting, and pagination
+    /// Supports multiple genres, BPM range, difficulty range, and flexible sorting options
+    /// </summary>
+    [HttpPost("filter")]
+    public async Task<IActionResult> FilterSongs([FromBody] SongFilterRequest filter)
+    {
+        if (!ModelState.IsValid)
+        {
+            return BadRequest(ModelState);
+        }
+
+        try
+        {
+            var userId = SecureUserContext.GetSanitizedUserId(User);
+            var result = await _songService.GetSongsAdvancedAsync(userId, filter);
+            return Ok(result);
+        }
+        catch (ArgumentException ex)
+        {
+            var sanitizedUserId = SecureUserContext.GetSanitizedUserId(User);
+            _logger.LogWarning(ex, "Invalid filter parameters for user {UserId}", sanitizedUserId);
+            return BadRequest(new { error = "Invalid filter parameters" });
+        }
+        catch (InvalidOperationException ex)
+        {
+            var sanitizedUserId = SecureUserContext.GetSanitizedUserId(User);
+            _logger.LogError(ex, "Filter service unavailable for user {UserId}", sanitizedUserId);
+            return StatusCode(503, new { error = "Filter service temporarily unavailable" });
+        }
+        // CodeQL[cs/catch-of-all-exceptions] - Final safety net for controller boundary
+        catch (Exception ex)
+        {
+            var sanitizedUserId = SecureUserContext.GetSanitizedUserId(User);
+            _logger.LogError(ex, "Unexpected error filtering songs for user {UserId}", sanitizedUserId);
+            return StatusCode(500, new { error = "An error occurred while filtering songs" });
         }
     }
 

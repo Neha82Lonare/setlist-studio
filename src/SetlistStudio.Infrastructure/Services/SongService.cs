@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using SetlistStudio.Core.Entities;
 using SetlistStudio.Core.Interfaces;
+using SetlistStudio.Core.Models;
 using SetlistStudio.Core.Security;
 using SetlistStudio.Infrastructure.Data;
 using System.Text;
@@ -75,6 +76,124 @@ public class SongService : ISongService
                 songs.Count, sanitizedUserId, pageNumber);
 
             return (songs, totalCount);
+        }
+        catch (Microsoft.EntityFrameworkCore.DbUpdateException ex)
+        {
+            var sanitizedUserId = SecureLoggingHelper.SanitizeUserId(userId);
+            _logger.LogError(ex, "Database error retrieving songs for user {UserId}", sanitizedUserId);
+            throw;
+        }
+        catch (ArgumentException ex)
+        {
+            var sanitizedUserId = SecureLoggingHelper.SanitizeUserId(userId);
+            _logger.LogError(ex, "Invalid argument retrieving songs for user {UserId}", sanitizedUserId);
+            throw;
+        }
+        catch (InvalidOperationException ex)
+        {
+            var sanitizedUserId = SecureLoggingHelper.SanitizeUserId(userId);
+            _logger.LogError(ex, "Invalid operation retrieving songs for user {UserId}", sanitizedUserId);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Gets songs with advanced filtering, sorting, and pagination
+    /// Supports multiple genres, BPM range, difficulty range, and flexible sorting options
+    /// </summary>
+    public async Task<PagedResult<Song>> GetSongsAdvancedAsync(string userId, SongFilterRequest filter)
+    {
+        try
+        {
+            var query = _context.Songs.Where(s => s.UserId == userId);
+
+            // Apply search filter
+            if (!string.IsNullOrWhiteSpace(filter.SearchTerm))
+            {
+                var lowerSearch = filter.SearchTerm.ToLower();
+                query = query.Where(s => 
+                    s.Title.ToLower().Contains(lowerSearch) ||
+                    s.Artist.ToLower().Contains(lowerSearch) ||
+                    (s.Album != null && s.Album.ToLower().Contains(lowerSearch)));
+            }
+
+            // Apply single genre filter
+            if (!string.IsNullOrWhiteSpace(filter.Genre))
+            {
+                query = query.Where(s => s.Genre == filter.Genre);
+            }
+
+            // Apply multiple genres filter (OR condition)
+            if (filter.Genres?.Any() == true)
+            {
+                var genres = filter.Genres.Where(g => !string.IsNullOrWhiteSpace(g)).ToList();
+                if (genres.Any())
+                {
+                    query = query.Where(s => s.Genre != null && genres.Contains(s.Genre));
+                }
+            }
+
+            // Apply tags filter
+            if (!string.IsNullOrWhiteSpace(filter.Tags))
+            {
+                query = query.Where(s => s.Tags != null && s.Tags.Contains(filter.Tags));
+            }
+
+            // Apply BPM range filter
+            if (filter.MinBpm.HasValue)
+            {
+                query = query.Where(s => s.Bpm.HasValue && s.Bpm >= filter.MinBpm.Value);
+            }
+
+            if (filter.MaxBpm.HasValue)
+            {
+                query = query.Where(s => s.Bpm.HasValue && s.Bpm <= filter.MaxBpm.Value);
+            }
+
+            // Apply difficulty range filter
+            if (filter.MinDifficulty.HasValue)
+            {
+                query = query.Where(s => s.DifficultyRating.HasValue && s.DifficultyRating >= filter.MinDifficulty.Value);
+            }
+
+            if (filter.MaxDifficulty.HasValue)
+            {
+                query = query.Where(s => s.DifficultyRating.HasValue && s.DifficultyRating <= filter.MaxDifficulty.Value);
+            }
+
+            // Apply musical key filter
+            if (!string.IsNullOrWhiteSpace(filter.MusicalKey))
+            {
+                query = query.Where(s => s.MusicalKey == filter.MusicalKey);
+            }
+
+            // Get total count before pagination
+            var totalCount = await query.CountAsync();
+
+            // Apply sorting based on SortBy enum
+            query = filter.SortBy switch
+            {
+                SortBy.Genre => query.OrderBy(s => s.Genre).ThenBy(s => s.Artist).ThenBy(s => s.Title),
+                SortBy.CreatedAt => query.OrderByDescending(s => s.CreatedAt),
+                SortBy.Bpm => query.OrderBy(s => s.Bpm).ThenBy(s => s.Artist),
+                SortBy.Title => query.OrderBy(s => s.Title),
+                SortBy.UpdatedAt => query.OrderByDescending(s => s.UpdatedAt ?? s.CreatedAt),
+                SortBy.Difficulty => query.OrderBy(s => s.DifficultyRating).ThenBy(s => s.Artist),
+                _ => query.OrderBy(s => s.Artist).ThenBy(s => s.Title) // Default: Artist
+            };
+
+            // Apply pagination
+            var songs = await query
+                .Skip((filter.PageNumber - 1) * filter.PageSize)
+                .Take(filter.PageSize)
+                .ToListAsync();
+
+            var sanitizedUserId = SecureLoggingHelper.SanitizeUserId(userId);
+            _logger.LogInformation(
+                "Retrieved {Count} songs for user {UserId} (page {Page}, sort: {Sort})", 
+                songs.Count, sanitizedUserId, filter.PageNumber, filter.SortBy);
+
+            return new PagedResult<Song>(songs, totalCount, filter.PageNumber, filter.PageSize);
         }
         catch (Microsoft.EntityFrameworkCore.DbUpdateException ex)
         {
