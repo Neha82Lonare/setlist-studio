@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using SetlistStudio.Core.Entities;
 using SetlistStudio.Core.Interfaces;
+using SetlistStudio.Core.Models;
 using SetlistStudio.Core.Security;
 using SetlistStudio.Infrastructure.Data;
 using System.Text;
@@ -87,6 +88,121 @@ public class SetlistService : ISetlistService
         catch (Microsoft.EntityFrameworkCore.DbUpdateException ex)
         {
             _logger.LogError(ex, "Database error while retrieving setlists for user {UserId}", userId);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Gets setlists with advanced filtering, sorting, and pagination following the documented filtering pattern
+    /// Supports venue filtering, duration range, song count range, and flexible sorting options
+    /// </summary>
+    public async Task<PagedResult<Setlist>> GetSetlistsAdvancedAsync(string userId, SetlistFilterRequest filter)
+    {
+        try
+        {
+            var query = _context.Setlists
+                .Include(sl => sl.SetlistSongs)
+                .ThenInclude(ss => ss.Song)
+                .Where(sl => sl.UserId == userId);
+
+            // Apply search filter
+            if (!string.IsNullOrWhiteSpace(filter.SearchTerm))
+            {
+                var lowerSearch = filter.SearchTerm.ToLower();
+                query = query.Where(sl =>
+                    sl.Name.ToLower().Contains(lowerSearch) ||
+                    (sl.Description != null && sl.Description.ToLower().Contains(lowerSearch)) ||
+                    (sl.Venue != null && sl.Venue.ToLower().Contains(lowerSearch)));
+            }
+
+            // Apply venue filter
+            if (!string.IsNullOrWhiteSpace(filter.Venue))
+            {
+                query = query.Where(sl => sl.Venue == filter.Venue);
+            }
+
+            // Apply song count range filter
+            if (filter.MinSongs.HasValue)
+            {
+                query = query.Where(sl => sl.SetlistSongs.Count >= filter.MinSongs.Value);
+            }
+
+            if (filter.MaxSongs.HasValue)
+            {
+                query = query.Where(sl => sl.SetlistSongs.Count <= filter.MaxSongs.Value);
+            }
+
+            // Apply duration range filter
+            if (filter.MinDurationSeconds.HasValue)
+            {
+                query = query.Where(sl => 
+                    sl.SetlistSongs.Sum(ss => ss.Song.DurationSeconds ?? 0) >= filter.MinDurationSeconds.Value);
+            }
+
+            if (filter.MaxDurationSeconds.HasValue)
+            {
+                query = query.Where(sl => 
+                    sl.SetlistSongs.Sum(ss => ss.Song.DurationSeconds ?? 0) <= filter.MaxDurationSeconds.Value);
+            }
+
+            // Apply performance date range filter
+            if (filter.PerformanceDateFrom.HasValue)
+            {
+                query = query.Where(sl => sl.PerformanceDate.HasValue && 
+                    sl.PerformanceDate.Value.Date >= filter.PerformanceDateFrom.Value.Date);
+            }
+
+            if (filter.PerformanceDateTo.HasValue)
+            {
+                query = query.Where(sl => sl.PerformanceDate.HasValue && 
+                    sl.PerformanceDate.Value.Date <= filter.PerformanceDateTo.Value.Date);
+            }
+
+            // Get total count before pagination
+            var totalCount = await query.CountAsync();
+
+            // Apply sorting based on SetlistSortBy enum
+            query = filter.SortBy switch
+            {
+                SetlistSortBy.PerformanceDate => query.OrderByDescending(sl => sl.PerformanceDate).ThenByDescending(sl => sl.CreatedAt),
+                SetlistSortBy.Duration => query.OrderBy(sl => 
+                    sl.SetlistSongs.Sum(ss => ss.Song.DurationSeconds ?? 0)).ThenBy(sl => sl.Name),
+                SetlistSortBy.SongCount => query.OrderBy(sl => sl.SetlistSongs.Count).ThenBy(sl => sl.Name),
+                SetlistSortBy.Venue => query.OrderBy(sl => sl.Venue).ThenBy(sl => sl.Name),
+                SetlistSortBy.UpdatedAt => query.OrderByDescending(sl => sl.UpdatedAt ?? sl.CreatedAt),
+                SetlistSortBy.CreatedAt => query.OrderByDescending(sl => sl.CreatedAt),
+                _ => query.OrderBy(sl => sl.Name) // Default: Name
+            };
+
+            // Apply pagination
+            var setlists = await query
+                .Skip((filter.PageNumber - 1) * filter.PageSize)
+                .Take(filter.PageSize)
+                .ToListAsync();
+
+            var sanitizedUserId = SecureLoggingHelper.SanitizeUserId(userId);
+            _logger.LogInformation(
+                "Retrieved {Count} setlists for user {UserId} (page {Page}, sort: {Sort})", 
+                setlists.Count, sanitizedUserId, filter.PageNumber, filter.SortBy);
+
+            return new PagedResult<Setlist>(setlists, totalCount, filter.PageNumber, filter.PageSize);
+        }
+        catch (InvalidOperationException ex)
+        {
+            var sanitizedUserId = SecureLoggingHelper.SanitizeUserId(userId);
+            _logger.LogError(ex, "Invalid operation while retrieving setlists for user {UserId}", sanitizedUserId);
+            throw;
+        }
+        catch (ArgumentException ex)
+        {
+            var sanitizedUserId = SecureLoggingHelper.SanitizeUserId(userId);
+            _logger.LogError(ex, "Invalid argument while retrieving setlists for user {UserId}", sanitizedUserId);
+            throw;
+        }
+        catch (Microsoft.EntityFrameworkCore.DbUpdateException ex)
+        {
+            var sanitizedUserId = SecureLoggingHelper.SanitizeUserId(userId);
+            _logger.LogError(ex, "Database error while retrieving setlists for user {UserId}", sanitizedUserId);
             throw;
         }
     }

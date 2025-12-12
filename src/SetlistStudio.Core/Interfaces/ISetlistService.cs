@@ -1,4 +1,5 @@
 using SetlistStudio.Core.Entities;
+using SetlistStudio.Core.Models;
 
 namespace SetlistStudio.Core.Interfaces;
 
@@ -25,6 +26,14 @@ public interface ISetlistService
         bool? isActive = null,
         int pageNumber = 1,
         int pageSize = 20);
+
+    /// <summary>
+    /// Gets all setlists for a specific user with advanced filtering, sorting, and pagination
+    /// </summary>
+    /// <param name="userId">The user's ID</param>
+    /// <param name="filter">Filter and pagination request with all criteria</param>
+    /// <returns>Paginated result with setlists and metadata</returns>
+    Task<PagedResult<Setlist>> GetSetlistsAdvancedAsync(string userId, SetlistFilterRequest filter);
 
     /// <summary>
     /// Gets a specific setlist by ID with its songs, ensuring it belongs to the user
